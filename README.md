@@ -73,7 +73,7 @@ Simply open `website/index.html` in any browser — no server needed!
 
 ## 🌐 Live Demo
 
-Visit the [GitHub Pages deployment](https://priyanshuu001.github.io/credit-card-fraud-detection-using-XGBoost/) to try the model in your browser!
+Visit the [GitHub Pages deployment](https://priyanshuu001.github.io/credit-card-fraud-detection-using-XGBoost/) to try the model in browser!
 
 ## 🏦 Business Decision Thresholds
 
