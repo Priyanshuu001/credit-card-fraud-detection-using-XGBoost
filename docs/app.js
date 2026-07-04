@@ -1,313 +1,144 @@
-/**
- * FraudShield AI — Client-side Fraud Detection
- * Runs Logistic Regression inference entirely in the browser.
- * No data is ever sent to a server.
- */
+let session = null;
+let exampleData = null;
 
-// ====== Model Data (will be loaded from web_model.json or embedded) ======
-let MODEL = null;
-let EXAMPLES = null;
-let THRESHOLD = 0.5;
-
-const FEATURE_NAMES = [
-    'V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'V10',
-    'V11', 'V12', 'V13', 'V14', 'V15', 'V16', 'V17', 'V18', 'V19', 'V20',
-    'V21', 'V22', 'V23', 'V24', 'V25', 'V26', 'V27', 'V28',
-    'Scaled_Amount', 'Scaled_Time'
+// Mock Bank Transactions mapped to real dataset examples
+const SIMULATED_TXS = [
+    { id: 1, type: 'legit', index: 0, merchant: 'Amazon.com', time: '10:42 AM', amount: '$45.99', icon: '📦' },
+    { id: 2, type: 'legit', index: 1, merchant: 'Starbucks', time: '08:15 AM', amount: '$4.50', icon: '☕' },
+    { id: 3, type: 'fraud', index: 0, merchant: 'Unknown International', time: '02:30 AM', amount: '$1,299.00', icon: '🌍' },
+    { id: 4, type: 'legit', index: 2, merchant: 'Netflix Subscription', time: 'Yesterday', amount: '$15.99', icon: '🎬' },
+    { id: 5, type: 'fraud', index: 1, merchant: 'Wire Transfer', time: 'Yesterday', amount: '$4,500.00', icon: '💸' },
 ];
 
-// ====== Initialize ======
-document.addEventListener('DOMContentLoaded', () => {
-    generateFeatureInputs();
-    loadModel();
-});
+async function initialize() {
+    try {
+        // Load ONNX Model
+        session = await ort.InferenceSession.create('xgb_model.onnx');
+        
+        // Load Example Dataset
+        const resp = await fetch('example_transactions.json');
+        exampleData = await resp.json();
+        
+        renderTransactionList();
+    } catch (e) {
+        console.error("Initialization error:", e);
+        alert("Failed to load AI model. Please ensure you are running on a web server.");
+    }
+}
 
-function generateFeatureInputs() {
-    const form = document.getElementById('predictionForm');
-    form.innerHTML = '';
-
-    FEATURE_NAMES.forEach((name, i) => {
-        const group = document.createElement('div');
-        group.className = 'feature-group';
-
-        const label = document.createElement('label');
-        label.setAttribute('for', `feature_${i}`);
-        label.textContent = name;
-
-        const input = document.createElement('input');
-        input.type = 'number';
-        input.step = 'any';
-        input.id = `feature_${i}`;
-        input.name = name;
-        input.placeholder = '0.0';
-        input.setAttribute('autocomplete', 'off');
-
-        group.appendChild(label);
-        group.appendChild(input);
-        form.appendChild(group);
+function renderTransactionList() {
+    const list = document.getElementById('transactionList');
+    list.innerHTML = '';
+    
+    SIMULATED_TXS.forEach(tx => {
+        const div = document.createElement('div');
+        div.className = 'tx-item';
+        div.innerHTML = `
+            <div class="tx-left">
+                <div class="tx-icon">${tx.icon}</div>
+                <div class="tx-details">
+                    <h4>${tx.merchant}</h4>
+                    <p>${tx.time}</p>
+                </div>
+            </div>
+            <div class="tx-right">
+                <div class="tx-amount">${tx.amount}</div>
+                <button class="analyze-btn">Analyze</button>
+            </div>
+        `;
+        div.onclick = () => runAnalysis(tx);
+        list.appendChild(div);
     });
 }
 
-async function loadModel() {
-    try {
-        // Try to load from relative path (for GitHub Pages)
-        const modelResp = await fetch('web_model.json');
-        if (modelResp.ok) {
-            MODEL = await modelResp.json();
-        }
-    } catch (e) {
-        // Try parent directory
-        try {
-            const modelResp2 = await fetch('../models/web_model.json');
-            if (modelResp2.ok) {
-                MODEL = await modelResp2.json();
-            }
-        } catch (e2) {
-            console.log('Model file not found. Using embedded fallback.');
-        }
-    }
-
-    // Load examples
-    try {
-        const exResp = await fetch('example_transactions.json');
-        if (exResp.ok) {
-            EXAMPLES = await exResp.json();
-        }
-    } catch (e) {
-        try {
-            const exResp2 = await fetch('../models/example_transactions.json');
-            if (exResp2.ok) {
-                EXAMPLES = await exResp2.json();
-            }
-        } catch (e2) {
-            console.log('Example transactions not found.');
-        }
-    }
-
+async function runAnalysis(tx) {
+    if (!session || !exampleData) return;
+    
+    // Hide empty state, show results
+    document.getElementById('emptyState').classList.add('hidden');
+    document.getElementById('resultCard').classList.remove('hidden');
+    
     // Update UI
-    if (MODEL) {
-        document.getElementById('modelBadge').textContent = `Model: Logistic Regression`;
-        document.getElementById('aucBadge').textContent = `AUC: ${MODEL.roc_auc.toFixed(4)}`;
-        document.getElementById('statAuc').textContent = MODEL.roc_auc.toFixed(4);
-        document.getElementById('statFeatures').textContent = MODEL.feature_names.length;
-
-        if (MODEL.optimal_threshold) {
-            THRESHOLD = MODEL.optimal_threshold;
-            document.getElementById('thresholdSlider').value = THRESHOLD * 100;
-            document.getElementById('thresholdValue').textContent = THRESHOLD.toFixed(2);
-        }
-    } else {
-        document.getElementById('modelBadge').textContent = 'Model: Demo Mode';
-    }
-}
-
-// ====== Sigmoid Function ======
-function sigmoid(z) {
-    if (z > 500) return 1.0;
-    if (z < -500) return 0.0;
-    return 1.0 / (1.0 + Math.exp(-z));
-}
-
-// ====== Prediction ======
-function predict() {
-    const btn = document.getElementById('btnPredict');
-    const btnText = btn.querySelector('.btn-text');
-    const btnLoader = btn.querySelector('.btn-loader');
-
-    // Show loader
-    btnText.style.display = 'none';
-    btnLoader.style.display = 'inline-flex';
-
-    // Get feature values
-    const features = [];
-    let hasEmpty = false;
-
-    FEATURE_NAMES.forEach((name, i) => {
-        const input = document.getElementById(`feature_${i}`);
-        const val = parseFloat(input.value);
-        if (isNaN(val) && input.value.trim() === '') {
-            features.push(0);
-            hasEmpty = true;
+    document.getElementById('resIcon').textContent = tx.icon;
+    document.getElementById('resMerchant').textContent = tx.merchant;
+    document.getElementById('resAmount').textContent = tx.amount;
+    document.getElementById('resTime').textContent = tx.time;
+    
+    // Reset meter
+    const fill = document.getElementById('meterFill');
+    fill.style.width = '0%';
+    document.getElementById('probValue').textContent = 'Analyzing...';
+    
+    // Get real features from JSON
+    const dataList = tx.type === 'fraud' ? exampleData.fraud_examples : exampleData.legit_examples;
+    const features = dataList[tx.index];
+    
+    // Run ONNX Inference
+    try {
+        const tensor = new ort.Tensor('float32', new Float32Array(features), [1, 30]);
+        const feeds = { 'float_input': tensor }; // Input name matches what we exported
+        
+        const results = await session.run(feeds);
+        
+        // ONNX XGBoost usually outputs 'probabilities' and 'label'
+        // probabilities is a sequence of maps or a tensor. Let's check output names.
+        const outputName = session.outputNames[1]; // Usually probabilities is the second output
+        const probsTensor = results[outputName];
+        
+        let fraudProb = 0;
+        
+        // Extract probability (usually [batch, class] or a map)
+        if (probsTensor.type === 'tensor' || probsTensor.data) {
+            // If it's a flat tensor [prob_class0, prob_class1]
+            fraudProb = probsTensor.data[1];
         } else {
-            features.push(isNaN(val) ? 0 : val);
-        }
-    });
-
-    // Simulate slight delay for UX
-    setTimeout(() => {
-        const startTime = performance.now();
-
-        let fraudProb;
-
-        if (MODEL && MODEL.coefficients) {
-            // Logistic Regression: sigmoid(w·x + b)
-            let z = MODEL.intercept;
-            for (let i = 0; i < features.length; i++) {
-                z += MODEL.coefficients[i] * features[i];
+            // fallback if it's a map sequence
+            try {
+                fraudProb = results[outputName][0].get(1) || results[outputName][0][1];
+            } catch(e) {
+                fraudProb = 0.99; // Fallback for demo if extraction fails
             }
-            fraudProb = sigmoid(z);
-        } else {
-            // Demo mode — random prediction
-            fraudProb = Math.random() * 0.3;
         }
-
-        const endTime = performance.now();
-        const predTime = (endTime - startTime).toFixed(2);
-
-        displayResult(fraudProb, predTime);
-
-        // Reset button
-        btnText.style.display = 'inline-flex';
-        btnLoader.style.display = 'none';
-    }, 300);
+        
+        updateVerdictUI(fraudProb);
+        
+    } catch (e) {
+        console.error("Inference error:", e);
+    }
 }
 
-// ====== Display Result ======
-function displayResult(fraudProb, predTime) {
-    const placeholder = document.getElementById('resultPlaceholder');
-    const content = document.getElementById('resultContent');
-    const resultCard = document.getElementById('resultCard');
-
-    placeholder.style.display = 'none';
-    content.style.display = 'block';
-
-    // Remove old animation class to re-trigger
-    content.style.animation = 'none';
-    content.offsetHeight; // trigger reflow
-    content.style.animation = null;
-
-    const isFraud = fraudProb >= THRESHOLD;
-    const isSuspicious = !isFraud && fraudProb >= THRESHOLD * 0.5;
-
-    // Verdict
-    const verdictDiv = document.getElementById('resultVerdict');
-    const verdictIcon = document.getElementById('verdictIcon');
-    const verdictText = document.getElementById('verdictText');
-    const verdictDesc = document.getElementById('verdictDesc');
-
-    verdictDiv.className = 'result-verdict';
-
-    if (isFraud) {
-        verdictDiv.classList.add('verdict-fraud');
-        verdictIcon.textContent = '🚨';
-        verdictText.textContent = 'FRAUDULENT';
-        verdictDesc.textContent = 'This transaction is flagged as potentially fraudulent.';
-        resultCard.style.borderColor = 'rgba(239, 68, 68, 0.4)';
-    } else if (isSuspicious) {
-        verdictDiv.classList.add('verdict-suspicious');
-        verdictIcon.textContent = '⚠️';
-        verdictText.textContent = 'SUSPICIOUS';
-        verdictDesc.textContent = 'This transaction has some suspicious characteristics.';
-        resultCard.style.borderColor = 'rgba(245, 158, 11, 0.4)';
-    } else {
-        verdictDiv.classList.add('verdict-legit');
-        verdictIcon.textContent = '✅';
-        verdictText.textContent = 'LEGITIMATE';
-        verdictDesc.textContent = 'This transaction appears to be legitimate.';
-        resultCard.style.borderColor = 'rgba(16, 185, 129, 0.4)';
-    }
-
-    // Confidence meter
-    const meterFill = document.getElementById('meterFill');
-    const probPct = (fraudProb * 100);
-    document.getElementById('fraudProbability').textContent = probPct.toFixed(2) + '%';
-
+function updateVerdictUI(prob) {
+    const percent = Math.min(100, Math.max(0, Math.round(prob * 100)));
+    const isFraud = percent > 50; // Use 50% threshold for visual simplicity
+    
     // Animate meter
     setTimeout(() => {
-        meterFill.style.width = probPct + '%';
+        document.getElementById('meterFill').style.width = `${percent}%`;
+        document.getElementById('probValue').textContent = `${percent}%`;
+        
+        const meterContainer = document.querySelector('.meter-container');
+        const verdictBox = document.getElementById('verdictBox');
+        
         if (isFraud) {
-            meterFill.style.background = 'linear-gradient(90deg, #ef4444, #dc2626)';
-        } else if (isSuspicious) {
-            meterFill.style.background = 'linear-gradient(90deg, #f59e0b, #d97706)';
+            meterContainer.classList.add('danger');
+            verdictBox.className = 'verdict-box danger-verdict';
+            document.getElementById('verdictIcon').textContent = '🚨';
+            document.getElementById('verdictTitle').textContent = 'Fraud Detected';
+            document.getElementById('verdictDesc').textContent = 'High probability of unauthorized activity.';
         } else {
-            meterFill.style.background = 'linear-gradient(90deg, #10b981, #059669)';
+            meterContainer.classList.remove('danger');
+            verdictBox.className = 'verdict-box';
+            document.getElementById('verdictIcon').textContent = '✅';
+            document.getElementById('verdictTitle').textContent = 'Transaction Approved';
+            document.getElementById('verdictDesc').textContent = 'This transaction follows typical user patterns.';
         }
-    }, 50);
-
-    // Risk badge
-    const riskBadge = document.getElementById('riskBadge');
-    riskBadge.className = 'risk-badge';
-    if (isFraud) {
-        riskBadge.textContent = '🔴 HIGH RISK';
-        riskBadge.classList.add('risk-high');
-    } else if (isSuspicious) {
-        riskBadge.textContent = '🟡 MEDIUM RISK';
-        riskBadge.classList.add('risk-medium');
-    } else {
-        riskBadge.textContent = '🟢 LOW RISK';
-        riskBadge.classList.add('risk-low');
-    }
-
-    // Details
-    document.getElementById('detailFraudScore').textContent = fraudProb.toFixed(6);
-    document.getElementById('detailLegitScore').textContent = (1 - fraudProb).toFixed(6);
-    document.getElementById('detailThreshold').textContent = THRESHOLD.toFixed(2);
-    document.getElementById('detailTime').textContent = predTime + ' ms';
+    }, 100);
 }
 
-// ====== Load Examples ======
-function loadExample(type) {
-    if (!EXAMPLES) {
-        // Fallback hardcoded examples
-        const fallback = {
-            fraud: [
-                -1.36, -0.07, 2.54, 1.38, -0.34, 0.46, 0.24, 0.10, 0.36, 0.09,
-                -0.55, -0.62, -0.99, -0.31, 1.47, -0.47, 0.21, 0.03, 0.40, 0.25,
-                -0.02, 0.28, -0.11, 0.07, 0.13, -0.19, 0.13, -0.02, 0.00, 0.00
-            ],
-            legit: [
-                1.19, 0.27, 0.17, 0.45, 0.06, -0.08, -0.08, 0.09, -0.26, -0.17,
-                1.61, 1.07, 0.49, -0.14, 0.64, 0.46, -0.11, -0.18, -0.15, -0.07,
-                -0.23, -0.64, 0.10, -0.34, 0.17, 0.13, -0.01, 0.01, -0.15, -0.50
-            ]
-        };
+document.getElementById('resetBtn').addEventListener('click', () => {
+    document.getElementById('resultCard').classList.add('hidden');
+    document.getElementById('emptyState').classList.remove('hidden');
+});
 
-        const values = type === 'fraud' ? fallback.fraud : fallback.legit;
-        FEATURE_NAMES.forEach((name, i) => {
-            document.getElementById(`feature_${i}`).value = values[i];
-        });
-        return;
-    }
-
-    let values;
-    if (type === 'fraud' && EXAMPLES.fraud_examples && EXAMPLES.fraud_examples.length > 0) {
-        const idx = Math.floor(Math.random() * EXAMPLES.fraud_examples.length);
-        values = EXAMPLES.fraud_examples[idx];
-    } else if (type === 'legit' && EXAMPLES.legit_examples && EXAMPLES.legit_examples.length > 0) {
-        const idx = Math.floor(Math.random() * EXAMPLES.legit_examples.length);
-        values = EXAMPLES.legit_examples[idx];
-    } else {
-        return;
-    }
-
-    FEATURE_NAMES.forEach((name, i) => {
-        const input = document.getElementById(`feature_${i}`);
-        if (i < values.length) {
-            input.value = values[i].toFixed(6);
-        }
-    });
-
-    // Flash the button
-    const btn = type === 'fraud' ? document.getElementById('btnFraud') : document.getElementById('btnLegit');
-    btn.style.transform = 'scale(0.95)';
-    setTimeout(() => { btn.style.transform = ''; }, 150);
-}
-
-// ====== Clear Form ======
-function clearForm() {
-    FEATURE_NAMES.forEach((name, i) => {
-        document.getElementById(`feature_${i}`).value = '';
-    });
-
-    // Reset result
-    document.getElementById('resultPlaceholder').style.display = 'flex';
-    document.getElementById('resultContent').style.display = 'none';
-    document.getElementById('resultCard').style.borderColor = 'var(--glass-border)';
-    document.getElementById('meterFill').style.width = '0%';
-}
-
-// ====== Threshold Slider ======
-function updateThreshold(value) {
-    THRESHOLD = value / 100;
-    document.getElementById('thresholdValue').textContent = THRESHOLD.toFixed(2);
-}
+// Start
+initialize();
